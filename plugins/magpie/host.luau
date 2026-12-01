@@ -1,22 +1,48 @@
 --!strict
--- The Magpie panel: Agents, quota and routing through magpie's own CLI.
+-- The Magpie panel: Agents, quota, routing and providers.
 --
 -- The current device is either this Mac or a server reached over SSH. The
 -- block runs that device's CLI and curls its loopback gateway through the
--- same connection, so no gateway key, account secret or provider credential
--- enters the plugin.
+-- same connection; credentials stay in memory and are never saved here.
 
 local live = require("./lib/live")
 local magpie = require("./lib/magpie")
+local provider_controller = require("./lib/provider_controller")
 local util = require("./lib/util")
 local view = require("./lib/view")
 
 local POLL_MS = 30000
 local UPDATE_CHECK_SECONDS = 6 * 60 * 60
+local UPDATE_POLL_MS = 2000
+local UPDATE_RESTART_SECONDS = 11 * 60
+local UPDATE_DRAIN_SECONDS = 10 * 60
 
 type State = any
 
 local running: { [number]: State } = {}
+local reconnect_update: (State) -> ()
+
+local function version_reached(current: string?, target: string): boolean
+	if current == target then return true end
+	local ca, cb, cc = string.match(current or "", "^(%d+)%.(%d+)%.(%d+)$")
+	local ta, tb, tc = string.match(target, "^(%d+)%.(%d+)%.(%d+)$")
+	if not ca or not ta then return false end
+	local a, b, c = tonumber(ca) :: number, tonumber(cb) :: number, tonumber(cc) :: number
+	local x, y, z = tonumber(ta) :: number, tonumber(tb) :: number, tonumber(tc) :: number
+	return a > x or (a == x and (b > y or (b == y and c > z)))
+end
+
+-- A reload can happen after installation but before the gateway restarts.
+-- The check command reports the installed CLI version, status the running one.
+local function resume_update(state: State)
+	local info, status = state.update_info, state.status
+	if state.busy or state.updating or state.update_restart or not info or not status or not status.running then return end
+	if info.current == status.version or not version_reached(info.current, status.version or "") then return end
+	local now = os.time()
+	state.update_restart = { version = info.current, phase = "waiting", stage = "draining", since = now, last_check = now, restart_at = now + UPDATE_DRAIN_SECONDS, deadline = now + UPDATE_RESTART_SECONDS }
+	state.busy = "等待 Magpie 服务重启…"
+	reconnect_update(state)
+end
 
 local function retire(state: State)
 	if running[state.cx.pane] == state then
@@ -29,6 +55,10 @@ local function retire(state: State)
 	if state.usage_timer then
 		state.usage_timer:cancel()
 		state.usage_timer = nil
+	end
+	if state.update_timer then
+		state.update_timer:cancel()
+		state.update_timer = nil
 	end
 	state.generation += 1
 end
@@ -75,6 +105,13 @@ local function selected_ids(state: State): { string }
 	elseif state.tab == "quota" then
 		for i = 1, #(state.quotas or {}) do
 			table.insert(out, "q:" .. tostring(i))
+		end
+	elseif state.tab == "providers" then
+		local query = string.lower(util.trim(state.provider_query or ""))
+		for _, provider in state.providers do
+			if (not provider.off or state.providers_show_off) and (query == "" or string.find(string.lower(provider.name .. " " .. provider.id .. " " .. provider.host), query, 1, true)) then
+				table.insert(out, "p:" .. provider.id)
+			end
 		end
 	elseif state.tab == "routes" then
 		if state.route_mode == "live" then
@@ -134,9 +171,11 @@ local function load_models(state: State, name: string)
 		return
 	end
 	state.models_loading[name] = true
+	local model_epoch = state.model_epoch
+	magpie.set_device(state.device)
 	local epoch = state.epoch
 	magpie.models(name, function(data: any, err: string?)
-		if not alive(state) or state.epoch ~= epoch then
+		if not alive(state) or state.epoch ~= epoch or state.model_epoch ~= model_epoch then
 			return
 		end
 		state.models_loading[name] = nil
@@ -173,15 +212,47 @@ local function apply_quotas(state: State, quotas: any)
 	normalize_selection(state)
 end
 
+local providers = provider_controller.new({
+	alive = alive,
+	render = render,
+	problem = set_problem,
+	clear_problem = clear_problem,
+	toast = toast,
+	normalize_selection = normalize_selection,
+	reload_dependents = function(state: State)
+		state.model_epoch += 1
+		state.models = {}
+		state.models_loading = {}
+		local epoch = state.epoch
+		magpie.set_device(state.device)
+		magpie.agents(function(agents: any, err: string?)
+			if not alive(state) or state.epoch ~= epoch then
+				return
+			end
+			if agents then
+				apply_agents(state, agents)
+			else
+				set_problem(state, "供应商已更改，读取 Agent 失败", err)
+			end
+			render(state)
+		end)
+		magpie.groups(function(groups: any, err: string?)
+			if not alive(state) or state.epoch ~= epoch then
+				return
+			end
+			if groups then
+				apply_groups(state, groups)
+			else
+				set_problem(state, "供应商已更改，读取路由失败", err)
+			end
+			render(state)
+		end)
+	end,
+})
+
 local function apply_status(state: State, status: any)
 	if type(status) == "table" then
 		state.status = status
-		local pending = state.update_restart
-		if pending and status.running and status.version == pending.version then
-			state.update_restart = nil
-			state.update_info = { available = false, current = status.version, latest = status.version }
-			toast(state, "success", "Magpie 更新完成", "当前运行 " .. status.version)
-		end
 	end
 end
 
@@ -193,6 +264,7 @@ local function finish_refresh(state: State, pending: { value: number })
 	if pending.value <= 0 then
 		state.refreshing = false
 		state.busy = nil
+		resume_update(state)
 		render(state)
 	end
 end
@@ -210,6 +282,7 @@ local function check_updates(state: State, force: boolean)
 	state.update_checked_at = now
 	state.update_check_error = nil
 	render(state)
+	magpie.set_device(state.device)
 	magpie.check_update(function(info: any, err: string?)
 		if not alive(state) or state.epoch ~= epoch then
 			return
@@ -229,57 +302,13 @@ local function check_updates(state: State, force: boolean)
 				toast(state, "error", "检查更新失败", state.update_check_error)
 			end
 		end
+		resume_update(state)
 		render(state)
 	end)
 end
 
-local function install_update(state: State)
-	local info = state.update_info
-	if state.busy or state.update_checking or state.updating or state.update_restart or not info or not info.available then
-		return
-	end
-	local epoch = state.epoch
-	state.updating = true
-	state.busy = "正在更新 Magpie…"
-	clear_problem(state)
-	render(state)
-	magpie.install_update(function(result: any, err: string?)
-		if not alive(state) or state.epoch ~= epoch then
-			return
-		end
-		state.updating = false
-		state.busy = nil
-		if not result then
-			set_problem(state, "更新 Magpie 失败", err)
-			toast(state, "error", "更新 Magpie 失败", util.first_lines(err or "", 2))
-			render(state)
-			return
-		end
-		state.update_restart = result
-		state.update_info = { available = false, current = result.version, latest = result.version }
-		state.update_checked_at = os.time()
-		if result.phase == "manual" or result.phase == "start" then
-			toast(state, "info", "新版已安装，等待启动", result.detail)
-		end
-		render(state)
-		-- A zero CLI exit may only mean a restart was queued. Completion is
-		-- reported only when the gateway actually runs the installed version.
-		magpie.status(function(status: any, read_err: string?)
-			if not alive(state) or state.epoch ~= epoch then
-				return
-			end
-			if status then
-				apply_status(state, status)
-			else
-				set_problem(state, "新版已安装，读取运行版本失败", read_err)
-			end
-			render(state)
-		end)
-	end)
-end
-
-local function refresh_all(state: State)
-	if state.refreshing or state.busy then
+local function refresh_all(state: State, ready: any?)
+	if state.refreshing or state.busy or state.provider_form or state.update_restart then
 		return
 	end
 	state.refreshing = true
@@ -287,32 +316,41 @@ local function refresh_all(state: State)
 	clear_problem(state)
 	check_updates(state, false)
 	render(state)
-	local pending = { value = 4 }
+	local pending = { value = if ready then 3 else 5 }
 	local epoch = state.epoch
-
-	magpie.status(function(status: any, err: string?)
-		if not alive(state) or state.epoch ~= epoch then
-			return
-		end
-		if status then
-			apply_status(state, status)
-		else
-			set_problem(state, "读取 Magpie 状态失败", err)
-		end
+	magpie.set_device(state.device)
+	providers.load(state, function()
 		finish_refresh(state, pending)
 	end)
 
-	magpie.agents(function(agents: any, err: string?)
-		if not alive(state) or state.epoch ~= epoch then
-			return
-		end
-		if agents then
-			apply_agents(state, agents)
-		else
-			set_problem(state, "读取 Agent 失败", err)
-		end
-		finish_refresh(state, pending)
-	end)
+	if ready then
+		apply_status(state, ready.status)
+		apply_agents(state, ready.agents)
+	else
+		magpie.status(function(status: any, err: string?)
+			if not alive(state) or state.epoch ~= epoch then
+				return
+			end
+			if status then
+				apply_status(state, status)
+			else
+				set_problem(state, "读取 Magpie 状态失败", err)
+			end
+			finish_refresh(state, pending)
+		end)
+
+		magpie.agents(function(agents: any, err: string?)
+			if not alive(state) or state.epoch ~= epoch then
+				return
+			end
+			if agents then
+				apply_agents(state, agents)
+			else
+				set_problem(state, "读取 Agent 失败", err)
+			end
+			finish_refresh(state, pending)
+		end)
+	end
 
 	magpie.groups(function(groups: any, err: string?)
 		if not alive(state) or state.epoch ~= epoch then
@@ -347,7 +385,7 @@ local function poll(state: State)
 		if not alive(state) then
 			return
 		end
-		if not state.refreshing and not state.busy then
+		if not state.refreshing and not state.busy and not state.provider_form then
 			refresh_all(state)
 		end
 		poll(state)
@@ -426,10 +464,12 @@ local function live_tick(state: State)
 	if not alive(state) then
 		return
 	end
-	if not state.live_busy and not state.updating then
+	if not state.live_busy and not state.updating and (not state.update_restart or state.update_restart.stage == "draining") then
 		state.live_busy = true
+		local epoch = state.epoch
+		magpie.set_device(state.device)
 		magpie.live_snapshot(gateway_base(state), function(data: any, err: string?)
-			if not alive(state) then
+			if not alive(state) or state.epoch ~= epoch then
 				return
 			end
 			state.live_busy = false
@@ -451,10 +491,12 @@ local function usage_tick(state: State)
 	if not alive(state) then
 		return
 	end
-	if not state.usage_busy and not state.updating then
+	if not state.usage_busy and not state.updating and (not state.update_restart or state.update_restart.stage == "draining") then
 		state.usage_busy = true
+		local epoch = state.epoch
+		magpie.set_device(state.device)
 		magpie.recent_usage(gateway_base(state), function(usage: any, err: string?)
-			if not alive(state) then
+			if not alive(state) or state.epoch ~= epoch then
 				return
 			end
 			state.usage_busy = false
@@ -470,8 +512,114 @@ local function usage_tick(state: State)
 end
 
 local function start_live(state: State)
+	if state.live_timer then state.live_timer:cancel(); state.live_timer = nil end
+	if state.usage_timer then state.usage_timer:cancel(); state.usage_timer = nil end
 	live_tick(state)
 	usage_tick(state)
+end
+
+-- The updater queues a graceful restart; its exit is not a readiness signal.
+-- Probe the new gateway and a fresh Web session before reloading this panel.
+reconnect_update = function(state: State)
+	local pending = state.update_restart
+	if not pending then return end
+	local epoch = state.epoch
+	local function current(): boolean
+		return alive(state) and state.epoch == epoch and state.update_restart == pending
+	end
+	local function retry(err: string?)
+		if not current() then return end
+		pending.elapsed = math.max(0, os.time() - pending.since)
+		if os.time() >= pending.deadline then
+			pending.failed = true
+			state.busy = nil
+			local waiting = pending.stage == "draining"
+			set_problem(state, if waiting then "新版已安装，服务尚未重启" else "新版已安装，自动重连超时", err or ("当前运行 " .. tostring(state.status and state.status.version or "未知") .. "，目标 " .. pending.version))
+			toast(state, "error", if waiting then "等待服务重启超时" else "自动重连超时", "可点击继续检查，不会重复安装或强制中断请求")
+		else
+			state.update_timer = tern.timer(UPDATE_POLL_MS, function()
+				state.update_timer = nil
+				if current() then reconnect_update(state) end
+			end)
+		end
+		render(state)
+	end
+	magpie.set_device(state.device)
+	magpie.status(function(status: any, err: string?)
+		if not current() then return end
+		if status then apply_status(state, status) end
+		pending.elapsed = math.max(0, os.time() - pending.since)
+		if not status or not status.running or not version_reached(status.version, pending.version) then
+			pending.stage = if status and status.running then "draining" else "connecting"
+			state.busy = if pending.stage == "draining" then "等待 Magpie 服务重启…" else "等待 Magpie 服务响应…"
+			retry(err)
+			return
+		end
+		pending.stage = "connecting"
+		state.busy = "正在重新连接 Magpie…"
+		render(state)
+		-- A session discovered before the restart has the old port/key.
+		magpie.set_device(state.device)
+		magpie.reset_connection()
+		magpie.agents(function(agents: any, web_err: string?)
+			if not current() then return end
+			if not agents then retry(web_err); return end
+			state.epoch += 1
+			state.model_epoch += 1
+			state.models, state.models_loading = {}, {}
+			state.live_routes, state.live_recent, state.recent_usage = {}, {}, {}
+			state.live_cursor, state.live_blob, state.live_sig, state.live_error = nil, nil, nil, nil
+			state.live_busy, state.usage_busy = false, false
+			state.update_restart = nil
+			state.busy = nil
+			refresh_all(state, { status = status, agents = agents })
+			magpie.set_device(state.device)
+			start_live(state)
+			toast(state, "success", "Magpie 更新完成，面板已重新连接", "当前运行 " .. status.version)
+		end)
+	end)
+end
+
+local function install_update(state: State)
+	local info = state.update_info
+	if state.busy or state.update_checking or state.updating or state.update_restart or not info or not info.available then return end
+	if providers.request_leave(state, "update-install") then return end
+	state.picker, state.device_layer, state.confirm = nil, nil, nil
+	state.epoch += 1
+	local epoch = state.epoch
+	if state.live_timer then state.live_timer:cancel(); state.live_timer = nil end
+	if state.usage_timer then state.usage_timer:cancel(); state.usage_timer = nil end
+	state.live_busy, state.usage_busy = false, false
+	state.models_loading = {}
+	state.updating = true
+	state.busy = "正在更新 Magpie…"
+	clear_problem(state)
+	render(state)
+	magpie.set_device(state.device)
+	magpie.install_update(function(result: any, err: string?)
+		if not alive(state) or state.epoch ~= epoch then return end
+		state.updating = false
+		if not result then
+			state.busy = nil
+			set_problem(state, "更新 Magpie 失败", err)
+			toast(state, "error", "更新 Magpie 失败", util.first_lines(err or "", 2))
+			magpie.set_device(state.device)
+			start_live(state)
+			render(state)
+			return
+		end
+		result.since = os.time()
+		result.restart_at = result.since + UPDATE_DRAIN_SECONDS
+		result.deadline = result.since + UPDATE_RESTART_SECONDS
+		result.stage = "draining"
+		state.update_restart = result
+		state.update_info = { available = false, current = result.version, latest = result.version }
+		state.update_checked_at = os.time()
+		state.busy = "等待 Magpie 服务重启…"
+		render(state)
+		start_live(state)
+		reconnect_update(state)
+	end)
 end
 
 local DEFAULT_URL = "http://127.0.0.1:3425"
@@ -573,6 +721,10 @@ local function reset_device_data(state: State)
 		state.usage_timer:cancel()
 		state.usage_timer = nil
 	end
+	if state.update_timer then
+		state.update_timer:cancel()
+		state.update_timer = nil
+	end
 	state.live_busy = false
 	state.usage_busy = false
 	state.refreshing = false
@@ -581,6 +733,7 @@ local function reset_device_data(state: State)
 	state.agents = {}
 	state.quotas = {}
 	state.groups = {}
+	providers.reset(state)
 	state.status = nil
 	state.update_info = nil
 	state.update_checking = false
@@ -590,6 +743,7 @@ local function reset_device_data(state: State)
 	state.update_restart = nil
 	state.models = {}
 	state.models_loading = {}
+	state.model_epoch += 1
 	state.open_agent = nil
 	state.picker = nil
 	state.selected = nil
@@ -625,6 +779,9 @@ local function activate_device(state: State, device: any, refresh: boolean)
 end
 
 local function use_device(state: State, id: string)
+	if state.busy then
+		return
+	end
 	local device = device_by_id(state, id)
 	if not device then
 		return
@@ -654,6 +811,13 @@ local function focus_device_field(state: State, field: string)
 end
 
 local function open_device_layer(state: State)
+	if state.busy then
+		return
+	end
+	if providers.request_leave(state, "device-open") then
+		return
+	end
+	state.provider_form = nil
 	state.picker = nil
 	state.confirm = nil
 	state.device_layer = { draft = nil }
@@ -661,6 +825,9 @@ local function open_device_layer(state: State)
 end
 
 local function begin_device_form(state: State, id: string?)
+	if state.busy then
+		return
+	end
 	local device = device_by_id(state, id)
 	local draft = {
 		id = if device then device.id else "",
@@ -1242,12 +1409,56 @@ local function ask_pick(state: State, index: number)
 	render(state)
 end
 
+local handle_action: (State, string, string?, any) -> ()
+
 local function confirm_yes(state: State)
 	local confirm = state.confirm
 	if not confirm then
 		return
 	end
+	local restarting = confirm.kind == "update-restart"
+	if state.busy and not restarting then
+		return
+	end
 	state.confirm = nil
+	if restarting then
+		local pending = state.update_restart
+		if not pending or pending.stage ~= "draining" then
+			render(state)
+			return
+		end
+		pending.restarting = true
+		local epoch = state.epoch
+		state.busy = "正在重启 Magpie 服务…"
+		clear_problem(state)
+		render(state)
+		magpie.set_device(state.device)
+		magpie.restart_service(function(ok: boolean?, err: string?)
+			if not alive(state) or state.epoch ~= epoch then
+				return
+			end
+			pending.restarting = nil
+			pending.deadline = os.time() + 3 * 60
+			if not ok then
+				toast(state, "error", "重启请求未确认", util.first_lines(err or "仍在等待服务重启", 1))
+			end
+			pending.stage = "connecting"
+			state.busy = "等待 Magpie 服务响应…"
+			render(state)
+			reconnect_update(state)
+		end)
+		return
+	end
+	if confirm.kind == "provider-delete" then
+		providers.remove_confirmed(state, confirm.id)
+		return
+	end
+	if confirm.kind == "provider-discard" or confirm.kind == "provider-key-delete" then
+		local next_action = providers.confirm(state, confirm)
+		if next_action then handle_action(state, next_action, nil, nil) end
+		render(state)
+		return
+	end
 	if confirm.kind ~= "pick" then
 		render(state)
 		return
@@ -1273,6 +1484,7 @@ end
 
 local function confirm_no(state: State)
 	state.confirm = nil
+	providers.restore_focus(state)
 	render(state)
 end
 
@@ -1295,19 +1507,31 @@ local function move_selection(state: State, delta: number, _cx: BlockCx): boolea
 end
 
 local function set_tab(state: State, tab: string)
-	if tab ~= "agents" and tab ~= "quota" and tab ~= "routes" then
+	if tab ~= "agents" and tab ~= "quota" and tab ~= "routes" and tab ~= "providers" then
 		return
 	end
+	if providers.request_leave(state, "tab:" .. tab) then
+		return
+	end
+	state.provider_adding = false
 	state.tab = tab
 	state.picker = nil
 	state.confirm = nil
 	state.selected = nil
 	normalize_selection(state)
+	if tab == "providers" and not state.providers_loaded and not state.providers_loading then
+		providers.load(state)
+	end
 	render(state)
 end
 
 local function activate_item(state: State, item: string?)
 	if not item then
+		return
+	end
+	local provider = string.match(item, "^p:(.+)$")
+	if provider then
+		providers.action(state, "provider-open:" .. provider)
 		return
 	end
 	local a = string.match(item, "^a:(%d+)$")
@@ -1337,7 +1561,31 @@ local function activate_item(state: State, item: string?)
 	end
 end
 
-local function handle_action(state: State, act: string, item: string?, _value: any)
+handle_action = function(state: State, act: string, item: string?, _value: any)
+	if providers.action(state, act) then
+		return
+	end
+	-- Before the draft guard: this action only opens a confirmation, and a
+	-- blocked draft should explain itself rather than do nothing.
+	if act == "update-restart-now" then
+		local pending = state.update_restart
+		if not pending or pending.stage ~= "draining" or pending.restarting then return end
+		if state.provider_form or state.provider_key_form or state.provider_adding then
+			toast(state, "info", "先保存或关闭供应商编辑")
+			return
+		end
+		local active = state.live_active or 0
+		state.confirm = {
+			kind = "update-restart",
+			title = "立即重启 Magpie 服务？",
+			detail = (if active > 0 then tostring(active) .. " 个在途请求会被中断；" else "") .. "重启后运行 " .. pending.version .. "，不会重复安装。",
+		}
+		render(state)
+		return
+	end
+	if state.busy and state.provider_form then
+		return
+	end
 	if act == "update-check" then
 		check_updates(state, true)
 		return
@@ -1345,6 +1593,26 @@ local function handle_action(state: State, act: string, item: string?, _value: a
 	if act == "update-install" then
 		install_update(state)
 		return
+	end
+	if act == "update-reconnect" or (act == "refresh" and state.update_restart) then
+		local pending = state.update_restart
+		if pending and pending.failed then
+			if providers.request_leave(state, "update-reconnect") then return end
+			pending.failed = false
+			pending.deadline = os.time() + UPDATE_RESTART_SECONDS
+			state.busy = if pending.stage == "draining" then "等待 Magpie 服务重启…" else "正在重新连接 Magpie…"
+			clear_problem(state)
+			render(state)
+			reconnect_update(state)
+		end
+		return
+	end
+	if act == "refresh" and state.update_restart then
+		local pending = state.update_restart
+		if pending.stage == "draining" and not pending.failed then
+			toast(state, "info", "正在等待在途请求结束", "可点击“立即重启”立即切换版本")
+			return
+		end
 	end
 	if act == "refresh" then
 		refresh_all(state)
@@ -1501,6 +1769,9 @@ local function handle_action(state: State, act: string, item: string?, _value: a
 end
 
 local function key(state: State, key: Key, cx: BlockCx): boolean?
+	if providers.key(state, key) then
+		return true
+	end
 	if state.device_layer then
 		if key.name == "escape" then
 			if state.device_layer.draft then
@@ -1547,14 +1818,18 @@ local function key(state: State, key: Key, cx: BlockCx): boolean?
 	local name = key.text or key.name
 	local k = string.lower(name)
 	if k == "escape" then
+		if state.tab == "providers" and state.provider_id then
+			providers.action(state, "provider-cancel")
+			return true
+		end
 		if state.group_ref then
 			back_groups(state)
 			return true
 		end
 		return false
 	end
-	if k == "1" or k == "2" or k == "3" then
-		set_tab(state, if k == "1" then "agents" elseif k == "2" then "quota" else "routes")
+	if k == "1" or k == "2" or k == "3" or k == "4" then
+		set_tab(state, if k == "1" then "agents" elseif k == "2" then "quota" elseif k == "3" then "routes" else "providers")
 		return true
 	end
 	if k == "r" then
@@ -1563,6 +1838,10 @@ local function key(state: State, key: Key, cx: BlockCx): boolean?
 	end
 	if k == "d" then
 		open_device_layer(state)
+		return true
+	end
+	if k == "a" and state.tab == "providers" then
+		providers.action(state, "provider-add")
 		return true
 	end
 	if k == "m" and state.tab == "agents" then
@@ -1623,6 +1902,9 @@ local function key(state: State, key: Key, cx: BlockCx): boolean?
 end
 
 local function on_event(state: State, ev: UiEvent, _cx: BlockCx)
+	if providers.event(state, ev) then
+		return
+	end
 	if ev.ev == "edit" then
 		if state.device_layer then
 			apply_device_edit(state, ev)
@@ -1682,6 +1964,7 @@ local function init(cx: BlockCx, _args: { string }, saved: any): State
 		open_agent = nil,
 		models = {},
 		models_loading = {},
+		model_epoch = 0,
 		picker = nil,
 		agents = {},
 		quotas = {},
@@ -1722,8 +2005,9 @@ local function init(cx: BlockCx, _args: { string }, saved: any): State
 		refreshing = false,
 		generation = 0,
 	}
+	providers.reset(state)
 	if type(saved) == "table" then
-		if saved.tab == "agents" or saved.tab == "quota" or saved.tab == "routes" then
+		if saved.tab == "agents" or saved.tab == "quota" or saved.tab == "routes" or saved.tab == "providers" then
 			state.tab = saved.tab
 		end
 		if saved.route_mode == "live" or saved.route_mode == "groups" then
@@ -1735,9 +2019,16 @@ local function init(cx: BlockCx, _args: { string }, saved: any): State
 	end
 	load_devices(state)
 	running[cx.pane] = state
+	local pending = if type(saved) == "table" then saved.update_restart else nil
+	if type(pending) == "table" and pending.device_id == state.device_id and type(pending.version) == "string" and type(pending.since) == "number" and type(pending.deadline) == "number" then
+		state.update_restart = { version = pending.version, phase = pending.phase, stage = "draining", since = pending.since, last_check = pending.since, restart_at = pending.restart_at or (pending.since + UPDATE_DRAIN_SECONDS), deadline = pending.deadline }
+		state.update_info = { available = false, current = pending.version, latest = pending.version }
+		state.update_checked_at = os.time()
+		state.busy = "等待 Magpie 服务重启…"
+	end
 	tern.timer(0, function()
 		if alive(state) then
-			refresh_all(state)
+			if state.update_restart then reconnect_update(state) else refresh_all(state) end
 		end
 	end)
 	poll(state)
@@ -1750,6 +2041,9 @@ tern.block.define("panel", {
 	features = { "edit" },
 	init = init,
 	title = function(state: State): string?
+		if state.tab == "providers" then
+			return "Magpie · 供应商"
+		end
 		if state.tab == "routes" and state.group_ref and state.group_detail then
 			return "Magpie · " .. state.group_detail.name
 		end
@@ -1769,10 +2063,12 @@ tern.block.define("panel", {
 	key = key,
 	event = on_event,
 	save = function(state: State): any
+		local pending = state.update_restart
 		return {
 			tab = state.tab,
 			route_mode = state.route_mode,
 			selected = state.selected,
+			update_restart = if pending then { device_id = state.device_id, version = pending.version, phase = pending.phase, since = pending.since, restart_at = pending.restart_at, deadline = pending.deadline } else nil,
 		}
 	end,
 })

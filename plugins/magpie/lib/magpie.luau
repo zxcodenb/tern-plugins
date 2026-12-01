@@ -34,8 +34,9 @@ local function shell_quote(text: string): string
 	return "'" .. string.gsub(text, "'", "'\\''") .. "'"
 end
 
-local function ssh_command(remote: string, timeout_ms: number): { string }
-	local target = if type(active_device.ssh) == "string" then active_device.ssh else ""
+local function ssh_command(remote: string, timeout_ms: number, device: any?): { string }
+	local source = device or active_device
+	local target = if type(source.ssh) == "string" then source.ssh else ""
 	return {
 		"ssh",
 		"-o", "BatchMode=yes",
@@ -43,6 +44,7 @@ local function ssh_command(remote: string, timeout_ms: number): { string }
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=/tmp/tern-magpie-%C",
 		"-o", "ControlPersist=300",
+		"--",
 		target,
 		remote,
 	}
@@ -79,7 +81,7 @@ function M.bin(): string
 	return cached_bin
 end
 
-local function run_process(argv: { string }, timeout_ms: number, cb: (string?, string?) -> (), input: string?)
+local function run_process(argv: { string }, timeout_ms: number, cb: (string?, string?) -> (), input: string?, private_output: boolean?)
 	local ok, err = pcall(function()
 		tern.process.run(argv, { timeout_ms = timeout_ms, stdin = input }, function(result: ProcessResult)
 			if result.timed_out then
@@ -88,6 +90,10 @@ local function run_process(argv: { string }, timeout_ms: number, cb: (string?, s
 			end
 			local status = tonumber(result.status) or -1
 			if status ~= 0 then
+				if private_output then
+					cb(nil, "Magpie 请求未完成（退出码 " .. tostring(status) .. "）；请刷新后检查，勿直接重试保存")
+					return
+				end
 				local detail = util.first_lines(result.stderr, 3)
 				if detail == "" then
 					detail = util.first_lines(result.stdout, 3)
@@ -102,25 +108,33 @@ local function run_process(argv: { string }, timeout_ms: number, cb: (string?, s
 		end)
 	end)
 	if not ok then
-		cb(nil, util.sanitize(tostring(err)))
+		cb(nil, if private_output then "无法启动 Magpie 请求" else util.sanitize(tostring(err)))
 	end
 end
 
-local function run(args: { string }, timeout_ms: number, cb: (string?, string?) -> ())
-	if is_ssh() then
+local function run_for(device: any, args: { string }, timeout_ms: number, cb: (string?, string?) -> (), private_output: boolean?)
+	if device.transport == "ssh" then
+		if type(device.ssh) ~= "string" or device.ssh == "" or string.match(device.ssh, "^[%-]") or string.find(device.ssh, "[%c]") then
+			cb(nil, "SSH 设备地址无效")
+			return
+		end
 		local parts: { string } = {}
 		for _, arg in args do
 			table.insert(parts, shell_quote(arg))
 		end
 		local remote = "PATH=\"$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\" magpie " .. table.concat(parts, " ")
-		run_process(ssh_command(remote, timeout_ms), timeout_ms + 12000, cb)
+		run_process(ssh_command(remote, timeout_ms, device), timeout_ms + 12000, cb, nil, private_output)
 		return
 	end
 	local argv: { string } = { M.bin() }
 	for _, arg in args do
 		table.insert(argv, arg)
 	end
-	run_process(argv, timeout_ms, cb)
+	run_process(argv, timeout_ms, cb, nil, private_output)
+end
+
+local function run(args: { string }, timeout_ms: number, cb: (string?, string?) -> ())
+	run_for(active_device, args, timeout_ms, cb)
 end
 
 local function decode_json(out: string): (any?, string?)
@@ -282,8 +296,170 @@ function M.status(cb: (any?, string?) -> ())
 	end)
 end
 
-local function device_key(): string
-	return tostring(active_device.transport) .. ":" .. tostring(active_device.ssh or "") .. ":" .. tostring(active_device.url or "")
+local function device_key(device: any?): string
+	local source = device or active_device
+	return tostring(source.transport) .. ":" .. tostring(source.ssh or "") .. ":" .. tostring(source.url or "")
+end
+
+function M.reset_connection()
+	web_sessions[device_key()] = nil
+end
+
+--- Restart the device's Magpie service now. This ends requests in flight.
+function M.restart_service(cb: (boolean?, string?) -> ())
+	run({ "daemon", "restart" }, 180000, function(out: string?, err: string?)
+		if not out then
+			cb(nil, err)
+			return
+		end
+		web_sessions[device_key()] = nil
+		cb(true, nil)
+	end)
+end
+
+local WEB_GET = { ["/api/state"] = true, ["/api/providers"] = true }
+local WEB_POST = {
+	["/api/provider/save"] = true, ["/api/provider/on"] = true, ["/api/provider/off"] = true,
+	["/api/provider/delete"] = true, ["/api/provider/models"] = true, ["/api/provider/test"] = true,
+	["/api/provider/list"] = true, ["/api/provider/detect"] = true,
+	["/api/keys/replace"] = true, ["/api/keys/add"] = true, ["/api/keys/rename"] = true,
+	["/api/keys/remove"] = true, ["/api/keys/on"] = true, ["/api/keys/off"] = true,
+	["/api/keys/protocol"] = true, ["/api/keys/use"] = true,
+}
+
+local function curl_value(value: string): string
+	local escaped = string.gsub(value, "\\", "\\\\")
+	escaped = string.gsub(escaped, '"', '\\"')
+	escaped = string.gsub(escaped, "\r", "\\r")
+	escaped = string.gsub(escaped, "\n", "\\n")
+	escaped = string.gsub(escaped, "\t", "\\t")
+	return '"' .. escaped .. '"'
+end
+
+--- Bind a complete call chain to its initiating device, not a panel's
+--- later active_device. Returned transport and credentials stay in memory.
+function M.device_transport(): any
+	local device = { transport = active_device.transport, ssh = active_device.ssh, url = active_device.url }
+	local key = device_key(device)
+	local transport: any = {}
+
+	function transport.request(method: string, path: string, body: any, timeout_ms: number, cb: (any?, string?) -> ())
+		if not ((method == "GET" and WEB_GET[path] and body == nil) or (method == "POST" and WEB_POST[path] and type(body) == "table")) then
+			cb(nil, "不支持的 Magpie Web 请求")
+			return
+		end
+		local encoded: string? = nil
+		if body ~= nil then
+			local ok, value = pcall(tern.json.encode, body)
+			if not ok or type(value) ~= "string" then
+				cb(nil, "无法编码 Magpie 请求")
+				return
+			end
+			encoded = value
+		end
+		local function send(session: any)
+			-- No redirects, proxies, curlrc, credential argv, or remote files.
+			local argv: { string } = {
+				"curl", "-q", "-sS", "--noproxy", "*", "--proxy", "",
+				"--proto", "=http,https", "--max-redirs", "0",
+				"--max-time", tostring(math.max(1, math.ceil(timeout_ms / 1000))),
+				"--request", method, "--header", "Content-Type: application/json",
+				"--header", "Cache-Control: no-store", "--write-out", "\n%{http_code}",
+				"--config", "-", "--url", session.base .. path,
+			}
+			local input = "header = " .. curl_value("Cookie: magpie_web_" .. session.port .. "=" .. session.key) .. "\n"
+			if encoded then
+				input ..= "data = " .. curl_value(encoded) .. "\n"
+			end
+			local process_timeout = timeout_ms + 1000
+			if device.transport == "ssh" then
+				local parts: { string } = {}
+				for _, arg in argv do
+					table.insert(parts, shell_quote(arg))
+				end
+				argv = ssh_command(table.concat(parts, " "), timeout_ms, device)
+				process_timeout += 12000
+			end
+			run_process(argv, process_timeout, function(out: string?, err: string?)
+				if not out then
+					cb(nil, err)
+					return
+				end
+				local text, code = string.match(out, "^(.*)\n(%d%d%d)$")
+				local status = tonumber(code)
+				if status == 401 or status == 403 or (status and status >= 300 and status < 400) then
+					if web_sessions[key] == session then web_sessions[key] = nil end
+					cb(nil, "Magpie Web 登录已失效或请求被重定向；请重新加载，不会自动重试保存")
+					return
+				end
+				if not status or status < 200 or status >= 300 then
+					cb(nil, "Magpie Web 请求失败（HTTP " .. tostring(status or 0) .. "）；请刷新后检查，勿直接重试保存")
+					return
+				end
+				if status == 204 then cb({}, nil); return end
+				local value, decode_err = decode_json(text or "")
+				if value == nil then cb(nil, decode_err or "Magpie 返回了空数据"); return end
+				-- Never forward server errors: vendors can echo keys and headers.
+				if type(value) == "table" and value.error ~= nil then
+					cb(nil, "Magpie 拒绝了请求；请在原生页面查看详情并刷新后检查")
+					return
+				end
+				cb(value, nil)
+			end, input, true)
+		end
+		local session = web_sessions[key]
+		if session then send(session); return end
+		run_for(device, { "daemon", "web" }, 8000, function(out: string?, err: string?)
+			if not out then cb(nil, err); return end
+			local base, port, token = string.match(util.strip_ansi(out), "(https?://127%.0%.0%.1:(%d+))/%?k=([%w%._~%-]+)")
+			local number = tonumber(port)
+			if not base or not port or not token or not number or number < 1 or number > 65535 then
+				cb(nil, "请先在当前设备的 Magpie 开启回环 Web 页面")
+				return
+			end
+			local discovered = { base = base, port = port, key = token }
+			web_sessions[key] = discovered
+			send(discovered)
+		end, true)
+	end
+
+	-- CLI set starts from the native saved Provider and applies only these
+	-- non-secret fields. Web save instead rebuilds it and is not a PATCH.
+	function transport.patch(id: string, pairs: { string }, cb: (boolean?, string?) -> ())
+		if #pairs == 0 then cb(true, nil); return end
+		local args = { "provider", "set", id }
+		for _, pair in pairs do table.insert(args, pair) end
+		run_for(device, args, 30000, function(out: string?, err: string?)
+			cb(if out ~= nil then true else nil, err)
+		end, true)
+	end
+
+	function transport.models(id: string, ids: { string }, cb: (boolean?, string?) -> ())
+		local args = { "provider", "models", id }
+		if #ids == 0 then
+			table.insert(args, "none")
+		else
+			for _, model in ids do table.insert(args, model) end
+		end
+		run_for(device, args, 45000, function(out: string?, err: string?)
+			cb(if out ~= nil then true else nil, err)
+		end, true)
+	end
+
+	-- Dedicated native commands patch only their named setting. In particular,
+	-- never substitute the reconstructive Web save for a missing PATCH API.
+	function transport.setting(id: string, kind: string, values: { string }, cb: (boolean?, string?) -> ())
+		if kind ~= "fallback" and kind ~= "listed" and kind ~= "queue" and kind ~= "rpm" then
+			cb(nil, "不支持的供应商设置")
+			return
+		end
+		local args = { "provider", kind, id }
+		for _, value in values do table.insert(args, value) end
+		run_for(device, args, 30000, function(out: string?, err: string?)
+			cb(if out ~= nil then true else nil, err)
+		end, true)
+	end
+	return transport
 end
 
 local function parse_agents(value: any): { any }?
@@ -315,60 +491,11 @@ end
 --- Read the same connection state as Magpie's Agents page. A model name
 --- alone cannot say whether the agent actually has Magpie connected.
 function M.agents(cb: (any?, string?) -> ())
-	local key = device_key()
-	local function read_state(session: any)
-		if device_key() ~= key then
-			cb(nil, "设备已切换")
-			return
-		end
-		local argv = {
-			"curl", "-q", "-fsS", "--noproxy", "*", "--max-time", "10",
-			"--config", "-", "--url", session.base .. "/api/state",
-		}
-		local timeout_ms = 10000
-		if is_ssh() then
-			local parts: { string } = {}
-			for _, arg in argv do
-				table.insert(parts, shell_quote(arg))
-			end
-			argv = ssh_command(table.concat(parts, " "), timeout_ms)
-			timeout_ms += 12000
-		end
-		-- The web key stays in memory and stdin, never argv, config or logs.
-		local input = "header = \"Cookie: magpie_web_" .. session.port .. "=" .. session.key .. "\"\n"
-		run_process(argv, timeout_ms, function(out: string?, err: string?)
-			if not out then
-				web_sessions[key] = nil
-				cb(nil, err)
-				return
-			end
-			local value, decode_err = decode_json(out)
-			local agents = parse_agents(value)
-			if not agents then
-				cb(nil, decode_err or "Magpie 没有返回 Agent 接入状态")
-				return
-			end
-			cb(agents, nil)
-		end, input)
-	end
-	local session = web_sessions[key]
-	if session then
-		read_state(session)
-		return
-	end
-	run({ "daemon", "web" }, 8000, function(out: string?, err: string?)
-		if not out then
-			cb(nil, err)
-			return
-		end
-		local base, port, token = string.match(util.strip_ansi(out), "(https?://127%.0%.0%.1:(%d+))/%?k=([%w%._~%-]+)")
-		if not base or not port or not token then
-			cb(nil, "请先在当前设备的 Magpie 开启 Web 页面，以读取真实接入状态")
-			return
-		end
-		local discovered = { base = base, port = port, key = token }
-		web_sessions[key] = discovered
-		read_state(discovered)
+	M.device_transport().request("GET", "/api/state", nil, 10000, function(value: any, err: string?)
+		if value == nil then cb(nil, err); return end
+		local agents = parse_agents(value)
+		if not agents then cb(nil, "Magpie 没有返回 Agent 接入状态"); return end
+		cb(agents, nil)
 	end)
 end
 

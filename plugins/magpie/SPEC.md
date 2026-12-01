@@ -2,18 +2,19 @@
 
 ## 1. 目标
 
-在 Tern 中用原生 block 管理当前主机或其他设备上的 Magpie 三块日常信息：
+在 Tern 中用原生 block 管理当前主机或其他设备上的 Magpie 四块日常信息：
 
 1. **Agent**：仅展示 Magpie 原生状态中已接入的 Agent；名称、模型选择与接入开关常驻紧凑列表行，详情默认收起，一次展开一个，仅显示推理强度下拉和配置路径。模型选择器按“默认 / 断开 magpie / 路由组 / 供应商”分组，带搜索和侧栏筛选。
 2. **额度**：每个订阅 / 套餐 / key 余额的窗口、剩余百分比、重置时间；能刷新单张卡。
 3. **路由**：实时动画展示 Agent → provider 的进行中请求（流动虚线、活跃节点脉冲、请求/回包喜鹊沿线路飞行）、请求列表和最近请求；以及 Magpie 的路由组、成员、当前手动选择、被哪些 agent 使用。
+4. **供应商**：对照 Magpie 原生紧凑列表，密钥摘要及开关常驻，点击直接编辑；分类搜索添加、单个 Base URL 与协议选择、折叠更多端点/高级设置、模型模式和勾选、原生密钥行管理、确认移除与未保存确认。
 
-不做 Magpie 的全部能力：provider 增删、账号登录/切换、备份、Library、网关 key 管理都不在本版。
+不做 Magpie 的全部能力：账号登录/切换、备份、Library、网关 key 管理不在本版。
 
 ## 2. 约束
 
 - 插件 host 半运行在 Tern 所在主机；设备可以是本机（直接 CLI）或 SSH 服务器（在该机运行 CLI / curl）。
-- Agent 接入状态只读同设备 Magpie Web 的 `/api/state`；页面访问链接由公开 CLI `magpie daemon web` 取得，其密钥只留内存并经 curl 标准输入传递。其他管理数据使用公开 CLI，实时路由只读 gateway 的 `route-events` / `usage` 接口；不读私有配置，不保存访问密钥。
+- Agent 接入状态和供应商列表复用同设备 Magpie Web 原生 API；页面访问链接由公开 CLI `magpie daemon web` 取得，其密钥和新填 API Key 只留内存并经 curl 标准输入传递。供应商管理调用原生 API 和 targeted CLI，不重建配置；实时路由只读 gateway 的 `route-events` / `usage`。不读私有配置，不保存访问密钥。
 - 服务器设备通过 SSH `BatchMode=yes` + ControlMaster 执行命令；网关地址是设备上的地址，默认 loopback，不需要暴露端口。
 - 所有命令异步执行；host handler 不等待 CLI。
 - 只显示 Magpie 已经返回的数据；CLI 失败显示错误，不伪造空数据。
@@ -42,6 +43,9 @@ window.luau            -- 打开/聚焦面板
 lib/magpie.luau        -- CLI 调用、JSON/文本解析、实时 HTTP
 lib/live.luau          -- 实时路由 SVG 与拓扑签名
 lib/view.luau          -- 纯视图
+lib/providers.luau     -- 供应商原生管理、白名单归一化及字段验证
+lib/provider_controller.luau -- 供应商动作、设备隔离、临时表单和 UTF-16 编辑
+lib/provider_view.luau -- 供应商列表、详情和原生表单
 lib/util.luau          -- 脱敏、列切分、时间/百分比
 styles.css             -- SVG 流动虚线、脉冲与喜鹊飞行/振翅动画
 ```
@@ -66,6 +70,7 @@ Block kind `magpie.panel`；命令 `Magpie: 打开面板`。
 | 手动路由 | `magpie group pick <ref> <member>` | 退出码 |
 | 实时进行中 | 本机 `GET /v1/magpie/route-events/snapshot`；服务器经 SSH `curl` | JSON；`routes[]` 的 agent/provider/model/phase/ms/ttft |
 | 最近请求 | `GET /v1/magpie/usage/requests?period=today&limit=8` | JSON；`rows[]` 的 t/agent/req/status/ms |
+| 供应商 | `GET /api/providers`，POST 原生新增、密钥、启停、获取模型、连接测试、删除接口；已有供应商非密钥字段通过 `provider set` 精确更新 | 白名单字段，不保留响应中的凭据 |
 
 ### 设备
 
@@ -91,7 +96,7 @@ Block kind `magpie.panel`；命令 `Magpie: 打开面板`。
 ## 5. 状态
 
 ```lua
-tab = "agents" | "quota" | "routes"
+tab = "agents" | "quota" | "routes" | "providers"
 route_mode = "live" | "groups"
 agents = { { name, model, details, path, hidden, raw } }
 quotas = { { provider, name, kind, user, balance, windows, error, last } }
@@ -103,13 +108,16 @@ group_ref, group_detail, group_loading
 prompt = { kind="agent-model", agent, text, cursor, ... }
 confirm = { kind="pick", ref, member, ... }
 problem, busy, refreshing
+providers, presets, providers_loading, providers_error
+provider_id, provider_result, provider_form, provider_key_form -- 临时，绝不持久化
+provider_query, provider_adding, provider_preset_query, providers_show_off
 ```
 
 轮询 30 秒；一次刷新并行跑 status/agents/groups/quota，全部结束后清 busy。手动动作期间暂停轮询。
 
 ## 6. 交互
 
-- `1/2/3` 切页；`j/k`/方向键移动；`Enter` 激活；`r` 刷新。
+- `1/2/3/4` 切页；`j/k`/方向键移动；`Enter` 激活；`r` 刷新。
 - 路由页默认 `live`；`l` 实时，`g` 路由组。实时页每 1.5 秒读一次进行中请求，每 5 秒读一次最近请求。
 - Agent 卡片头可点击，也可用 Tab/Enter（Tern 原生卡片折叠）；`m` 打开当前展开 Agent 的模型选择器。
 - Agent：点击卡片头展开/收起；`m` 打开当前展开 Agent 的模型选择器。选择器里的行直接选择模型；默认、断开、路由组和供应商分组与 Magpie 一致；搜索框筛选模型 ID、名称或供应商。
@@ -118,6 +126,10 @@ problem, busy, refreshing
 - 路由组：`Enter` 进入组详情；组内 `Enter` 对选中成员弹确认，确认后 `group pick`；`Esc` 返回。
 - 实时路由：SVG 节点、虚线和喜鹊由 CSS 动画驱动；喜鹊沿每条线路的贝塞尔点飞行，回包喜鹊反向；拓扑不变时只更新列表，不重建 blob，因此流动不会重启。
 - 所有输入/确认层有 `Esc` 取消；错误保留旧数据并显示问题卡。
+- 供应商：`a` 打开分类添加，点击行或 Enter 直接编辑；没有额外的详情层。原生启停开关常驻，停用项单独折叠；搜索按名称/ID/主机筛选。表单按可见可写输入框处理 Tab/Shift+Tab、UTF-16 编辑；搜索框 Enter 不保存，手填模型框 Enter 添加 ID。未保存关闭先确认。
+- Base URL 配合协议选择；更多端点/高级设置默认折叠。模型支持供应商列表、仅所选、每系最新、仅免费、仅看用量；全选仅选择筛选结果，全不选切为仅看用量；自动模式不会在无关编辑中转成固定勾选。保存前可原生获取与测试草稿，复制草稿不刷新源供应商模型选择。
+- API Key 用原生 secret 控件隐藏，留空保留旧 key；密钥池按原生指纹新增/改名/替换/启停/移除，不按掩码猜测。复制用原生 copyOf，不读取旧 key。已有供应商只更新 dirty 字段，保留高级配置和 key 池；不以整表 save 覆盖遗漏字段。多步部分失败明确报错，不自动重试。
+- 供应商操作时禁止切换设备和重复写入；回调校验发起设备/epoch。更改后重新读取供应商并使 Agent 模型缓存失效，重新读取 Agent 与路由组。原始密钥、新草稿和完整供应商 URL 均不进入 Block save/kv。
 
 ## 7. 验收
 
@@ -132,5 +144,5 @@ problem, busy, refreshing
 
 ## 8. 后续
 
-- 只读的 provider/账号页、额度历史曲线、路由规则编辑、agent connect/disconnect。
+- 账号管理、额度历史曲线、路由规则编辑。
 - 如果 Magpie 提供稳定的本机管理 API，可在 `lib/magpie.luau` 内替换 CLI，不改变 block 状态和视图。

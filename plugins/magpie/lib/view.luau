@@ -2,6 +2,7 @@
 -- Pure view builders for the Magpie block. No process or mutation here.
 
 local util = require("./util")
+local provider_view = require("./provider_view")
 
 local ui = tern.ui
 local M = {}
@@ -10,6 +11,7 @@ local TABS = {
 	{ id = "agents", label = "Agent" },
 	{ id = "quota", label = "额度" },
 	{ id = "routes", label = "路由" },
+	{ id = "providers", label = "供应商" },
 }
 
 local function row(children: { Node }): Node
@@ -64,21 +66,41 @@ local function header(state: any): Node
 			actions = { click = "device-open" },
 		}),
 	}
-	if state.busy and not state.updating then
+	if state.busy and not state.updating and not state.update_restart then
 		table.insert(children, text({ ui.span(state.busy, "accent") }))
 	end
 	if state.updating then
 		table.insert(children, ui.button("正在更新…", { size = "sm", busy = true }))
 	elseif state.update_restart then
 		local pending = state.update_restart
-		local label = if pending.phase == "manual" then "已安装，需重启"
-			elseif pending.phase == "start" then "已安装，待启动"
-			else "已安装，等待重启"
+		local waiting = pending.stage == "draining"
+		local label = if pending.failed then (if waiting then "已安装，服务尚未重启" else "已安装，未连接")
+			elseif pending.phase == "manual" then "已安装，需重启服务"
+			elseif pending.phase == "start" then "已安装，等待启动"
+			elseif waiting then "已安装，等待服务重启"
+			else "服务已切换，正在连接"
 		table.insert(children, ui.node("badge", {
 			text = label .. " " .. pending.version,
-			tone = if pending.phase == "manual" then "warning" else "info",
+			tone = if pending.failed or pending.phase == "manual" then "warning" else "info",
 			title = pending.detail,
 		}))
+		if waiting and not pending.failed then
+			local elapsed = pending.elapsed or 0
+			local restart_at = pending.restart_at or ((pending.since or os.time()) + 600)
+			local remaining = math.max(0, restart_at - os.time())
+			local progress = "已等待 " .. string.format("%d:%02d", math.floor(elapsed / 60), elapsed % 60)
+			if pending.phase == "waiting" then
+				progress ..= if remaining > 0 then " · 约 " .. string.format("%d:%02d", math.floor(remaining / 60), remaining % 60) .. " 后自动重启" else " · 自动重启时限已到，仍在结束在途请求"
+			end
+			if state.live_at and not state.live_error then progress = tostring(state.live_active or 0) .. " 个在途请求 · " .. progress end
+			table.insert(children, text({ ui.span(progress, "muted") }))
+		end
+		if waiting and not pending.restarting then
+			table.insert(children, context_button("立即重启", "update-restart-now"))
+		end
+		if pending.failed then
+			table.insert(children, context_button(if waiting then "继续检查" else "重新连接", "update-reconnect", "repeat"))
+		end
 	elseif state.update_info and state.update_info.available then
 		table.insert(children, ui.button("更新至 " .. state.update_info.latest, {
 			size = "sm",
@@ -772,6 +794,8 @@ local function content(state: any): Node
 		return quota_view(state)
 	elseif state.tab == "routes" then
 		return routes_view(state)
+	elseif state.tab == "providers" then
+		return provider_view.build(state)
 	end
 	return agent_view(state)
 end
@@ -780,6 +804,18 @@ local function confirm_layer(state: any): Node?
 	local confirm = state.confirm
 	if not confirm then
 		return nil
+	end
+	if confirm.kind == "provider-delete" or confirm.kind == "provider-key-delete" or confirm.kind == "provider-discard" then
+		return ui.col({ ui.node("overlay", {
+			key = "provider-delete", modal = true, size = "sm", head = confirm.title,
+			foot = "layer.provider-delete.foot",
+		}, {
+			text({ ui.span(confirm.detail, "muted") }),
+			ui.node("row", { key = "foot", gap = "sm", justify = "end" }, {
+				ui.button("取消", { size = "sm", variant = "quiet", actions = { click = "confirm-no" } }),
+				ui.button(if confirm.kind == "provider-discard" then "放弃更改" else "移除", { size = "sm", variant = "danger", actions = { click = "confirm-yes" } }),
+			}),
+		}) })
 	end
 	local card = ui.card({ ui.span(confirm.title, "strong") }, {
 		text({ ui.span(confirm.detail, "muted") }),
@@ -913,17 +949,25 @@ local function device_layer(state: any): Node?
 end
 
 local function dock(state: any): Node
-	local hints = "点击卡片展开/收起  m 模型  d 设备  r 刷新  1/2/3 切换"
-	if state.device_layer then
+	local hints = "点击卡片展开/收起  m 模型  d 设备  r 刷新  1/2/3/4 切换"
+	if state.confirm then
+		hints = "⏎ 确认  esc 取消"
+	elseif state.provider_key_form then
+		hints = "Tab 切换输入  ⏎ 保存密钥  esc 取消"
+	elseif state.provider_form then
+		hints = "Tab 切换输入  ⏎ 保存  esc 关闭"
+	elseif state.provider_adding then
+		hints = "搜索供应商  esc 清空或关闭"
+	elseif state.tab == "providers" then
+		hints = "a 添加供应商  ⏎ 编辑  d 设备  r 刷新  1/2/3/4 切换"
+	elseif state.device_layer then
 		hints = "esc 返回  输入后点保存"
 	elseif state.tab == "quota" then
-		hints = "↑↓ 移动  ⏎ 刷新  d 设备  r 刷新  1/2/3 切换"
+		hints = "↑↓ 移动  ⏎ 刷新  d 设备  r 刷新  1/2/3/4 切换"
 	elseif state.tab == "routes" and state.group_ref then
 		hints = "esc 返回  ⏎ 手动路由  d 设备  r 刷新"
 	elseif state.tab == "routes" then
-		hints = "l 实时  g 路由组  d 设备  r 刷新  1/2/3 切换"
-	elseif state.confirm then
-		hints = "⏎ 确认  esc 取消"
+		hints = "l 实时  g 路由组  d 设备  r 刷新  1/2/3/4 切换"
 	end
 	local lines: { Node } = {
 		text({ ui.span(hints, "dim") }),
@@ -953,7 +997,7 @@ function M.build(state: any): BlockView
 	return {
 		main = ui.col(main_children),
 		dock = dock(state),
-		layer = device_layer(state) or model_picker(state) or confirm_layer(state),
+		layer = device_layer(state) or provider_view.layer(state) or model_picker(state) or confirm_layer(state),
 	}
 end
 

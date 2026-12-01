@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Clash | [`plugins/clash`](plugins/clash) | mihomo 路线、延迟与订阅控制面板 |
 | Gitea Actions | [`plugins/gitea`](plugins/gitea) | 流水线、Job/Step、日志与失败通知 |
-| Magpie | [`plugins/magpie`](plugins/magpie) | 已接入 Agent、模型与推理强度、额度、路由及原生更新 |
+| Magpie | [`plugins/magpie`](plugins/magpie) | 已接入 Agent、模型与推理强度、额度、路由、供应商及原生更新 |
 
 ## 安装
 
