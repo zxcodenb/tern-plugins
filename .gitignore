@@ -1,0 +1,19 @@
+# Generated SDK definitions and build output
+tern.d.luau
+target/
+node_modules/
+
+# Machine-local credentials and runtime data
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+kv.json
+cookies.txt
+
+# Editor and OS files
+.DS_Store
+*.swp

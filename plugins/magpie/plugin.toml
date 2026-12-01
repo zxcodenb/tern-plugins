@@ -1,0 +1,13 @@
+schema = 1
+id = "magpie"
+name = "Magpie"
+version = "0.1.0"
+description = "Magpie 的 Agent、额度和路由面板。"
+icon = "bot"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles.css"]
+
+[[blocks]]
+id = "panel"
+title = "Magpie"

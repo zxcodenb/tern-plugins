@@ -1,0 +1,12 @@
+schema = 1
+id = "clash"
+name = "Clash"
+version = "0.1.0"
+description = "mihomo 控制面板：路线、延迟、订阅。"
+icon = "globe"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "panel"
+title = "Clash"

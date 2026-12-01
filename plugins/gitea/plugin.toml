@@ -1,0 +1,13 @@
+schema = 1
+id = "gitea"
+name = "Gitea Actions"
+version = "0.1.0"
+description = "关注仓库的流水线总览、运行历史与任务日志。"
+icon = "git-branch"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "panel"
+title = "Gitea Actions"
+icon = "git-branch"

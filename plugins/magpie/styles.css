@@ -1,0 +1,352 @@
+/* Magpie's live route diagram. The SVG is mounted as real elements, so a
+   dashed flow animates in the window's CSS instead of redrawing the block. */
+.mp-route .mp-node {
+  fill: var(--sf-card-bg, transparent);
+  stroke: var(--sf-line, var(--t4, currentColor));
+  stroke-width: 1;
+}
+.mp-route .mp-label {
+  fill: var(--t1, currentColor);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mp-route .mp-sub {
+  fill: var(--t3, var(--t2, currentColor));
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 11px;
+}
+.mp-route .mp-kicker,
+.mp-route .mp-empty-sub {
+  fill: var(--t3, var(--t2, currentColor));
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.mp-route .mp-empty {
+  fill: var(--t1, currentColor);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mp-route .mp-kicker-end {
+  fill: var(--accent, #4c9aff);
+}
+.mp-route .mp-link {
+  fill: none;
+  stroke: var(--sf-line, var(--t4, currentColor));
+  stroke-width: 1;
+}
+.mp-route .mp-flow {
+  fill: none;
+  stroke: var(--accent, #4c9aff);
+  stroke-width: 2;
+  stroke-dasharray: 3 5;
+  stroke-linecap: round;
+  animation: mp-route-flow 0.7s linear infinite;
+}
+.mp-route .mp-flow-warn {
+  stroke: var(--warn, #d29922);
+}
+.mp-route .mp-arrow {
+  fill: var(--accent, #4c9aff);
+}
+.mp-route .mp-arrow-warn {
+  fill: var(--warn, #d29922);
+}
+.mp-route .mp-flow.mp-d1 { animation-delay: -0.35s; }
+.mp-route .mp-flow.mp-d2 { animation-delay: -0.7s; }
+.mp-route .mp-flow.mp-d3 { animation-delay: -1.05s; }
+.mp-route .mp-node-dot {
+  fill: var(--t3, var(--t2, currentColor));
+}
+.mp-route .mp-node-live {
+  fill: var(--accent, #4c9aff);
+  animation: mp-route-pulse 1.8s ease-in-out infinite;
+}
+@keyframes mp-route-flow {
+  to { stroke-dashoffset: -8; }
+}
+@keyframes mp-route-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-route .mp-flow,
+  .mp-route .mp-node-live {
+    animation: none;
+  }
+}
+
+/* The model picker is a card in the block's layer; make it an opaque sheet
+   over the agent list, as Magpie's picker is. */
+.sf-layer .sf-card[data-role="magpie.picker"] {
+  background: var(--sf-card-bg, var(--surface, #1c1c1e));
+  border: 1px solid var(--sf-line, var(--t4, currentColor));
+  box-shadow: 0 14px 38px rgb(0 0 0 / 0.42);
+}
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-card-head {
+  background: var(--sf-card-bg, var(--surface, #1c1c1e));
+}
+
+.sf-layer .sf-card {
+  background-color: var(--sf-card-bg, #1c1c1e);
+  z-index: 5;
+}
+
+.sf-layer .sf-card {
+  background-color: #1c1c1e !important;
+}
+
+.sf-layer .sf-card[data-role="magpie.picker"] {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none !important;
+}
+
+/* Model picker rows: flat, with room to read and a hover tint. */
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-row.sf-act {
+  padding: 5px 8px;
+  border-radius: 6px;
+  min-height: 28px;
+}
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-row.sf-act:hover {
+  background: var(--l1, rgb(255 255 255 / 0.06));
+}
+.sf-layer .sf-card[data-role="magpie.picker"] .sf-row.sf-act[data-tone="accent"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+
+/* The magpie carrying each request, as in Magpie's Routing stage. The
+   bird is a real SVG group; a CSS transform walks it along the wire,
+   while the near and far wings beat from the shoulder. */
+.mp-route .mp-bird {
+  color: var(--accent, #4c9aff);
+  fill: currentColor;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px var(--accent, #4c9aff));
+}
+.mp-route .mp-bird-back {
+  color: var(--t3, var(--t2, currentColor));
+  filter: none;
+}
+.mp-route .mp-bird .mp-belly {
+  fill: var(--sf-card-bg, var(--surface, #1c1c1e));
+}
+.mp-route .mp-bird .mp-wing-bar {
+  fill: none;
+  stroke: var(--sf-card-bg, var(--surface, #1c1c1e));
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+.mp-route .mp-bird .mp-wing {
+  transform-origin: 50% 100%;
+  animation: mp-bird-flap 0.42s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+.mp-route .mp-bird .mp-wing-far {
+  opacity: 0.45;
+  animation-delay: -0.03s;
+}
+.mp-route .mp-bird .mp-pkt {
+  fill: currentColor;
+  stroke: var(--sf-card-bg, var(--surface, #1c1c1e));
+  stroke-width: 1.2;
+}
+.mp-route .mp-bird-back .mp-pkt {
+  fill: var(--sf-card-bg, var(--surface, #1c1c1e));
+  stroke: currentColor;
+  stroke-width: 2;
+}
+@keyframes mp-bird-fly {
+  0% { transform: translate(var(--bx0), var(--by0)) rotate(var(--ba0)); }
+  8.333% { transform: translate(var(--bx1), var(--by1)) rotate(var(--ba1)); }
+  16.667% { transform: translate(var(--bx2), var(--by2)) rotate(var(--ba2)); }
+  25.000% { transform: translate(var(--bx3), var(--by3)) rotate(var(--ba3)); }
+  33.333% { transform: translate(var(--bx4), var(--by4)) rotate(var(--ba4)); }
+  41.667% { transform: translate(var(--bx5), var(--by5)) rotate(var(--ba5)); }
+  50.000% { transform: translate(var(--bx6), var(--by6)) rotate(var(--ba6)); }
+  58.333% { transform: translate(var(--bx7), var(--by7)) rotate(var(--ba7)); }
+  66.667% { transform: translate(var(--bx8), var(--by8)) rotate(var(--ba8)); }
+  75.000% { transform: translate(var(--bx9), var(--by9)) rotate(var(--ba9)); }
+  83.333% { transform: translate(var(--bx10), var(--by10)) rotate(var(--ba10)); }
+  91.667% { transform: translate(var(--bx11), var(--by11)) rotate(var(--ba11)); }
+  100% { transform: translate(var(--bx12), var(--by12)) rotate(var(--ba12)); }
+}
+@keyframes mp-bird-flap {
+  0%, 100% { transform: scaleY(1); }
+  55% { transform: scaleY(-0.62) skewX(-8deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-route .mp-bird { display: none; }
+}
+
+/* Motion: each edge's layout class carries the 13 points of its Bézier as
+   custom properties, so one keyframes rule flies every bird. The answer
+   flies the same wire backward, mirrored so it faces the way it goes. */
+.mp-route .mp-bird {
+  animation: mp-bird-fly 2.4s linear infinite;
+}
+.mp-route .mp-bird-back {
+  animation-direction: reverse;
+  animation-delay: -1.2s;
+}
+.mp-route .mp-bird-back .mp-bird-flip {
+  transform: scale(-1, 1);
+}
+.mp-route .mp-bird.mp-d1 { animation-delay: -0.35s; }
+.mp-route .mp-bird.mp-d2 { animation-delay: -0.70s; }
+.mp-route .mp-bird.mp-d3 { animation-delay: -1.05s; }
+.mp-route .mp-bird.mp-bird-back.mp-d1 { animation-delay: -1.55s; }
+.mp-route .mp-bird.mp-bird-back.mp-d2 { animation-delay: -1.90s; }
+.mp-route .mp-bird.mp-bird-back.mp-d3 { animation-delay: -2.25s; }
+
+/* Per-edge Bézier points: source count, target count, source index, target index. */
+.mp-route .mp-bird.mp-fly-1-1-1-1 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:106.0px; --ba1:0.0deg; --bx2:312.0px; --by2:106.0px; --ba2:0.0deg; --bx3:364.2px; --by3:106.0px; --ba3:0.0deg; --bx4:412.0px; --by4:106.0px; --ba4:0.0deg; --bx5:456.7px; --by5:106.0px; --ba5:0.0deg; --bx6:500.0px; --by6:106.0px; --ba6:0.0deg; --bx7:543.2px; --by7:106.0px; --ba7:0.0deg; --bx8:588.0px; --by8:106.0px; --ba8:0.0deg; --bx9:635.8px; --by9:106.0px; --ba9:0.0deg; --bx10:688.0px; --by10:106.0px; --ba10:0.0deg; --bx11:746.2px; --by11:106.0px; --ba11:0.0deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-1-2-1-1 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:105.5px; --ba1:-0.8deg; --bx2:312.0px; --by2:104.3px; --ba2:-1.7deg; --bx3:364.2px; --by3:102.4px; --ba3:-2.5deg; --bx4:412.0px; --by4:100.0px; --ba4:-3.2deg; --bx5:456.7px; --by5:97.3px; --ba5:-3.7deg; --bx6:500.0px; --by6:94.5px; --ba6:-3.8deg; --bx7:543.2px; --by7:91.7px; --ba7:-3.7deg; --bx8:588.0px; --by8:89.0px; --ba8:-3.2deg; --bx9:635.8px; --by9:86.6px; --ba9:-2.5deg; --bx10:688.0px; --by10:84.7px; --ba10:-1.7deg; --bx11:746.2px; --by11:83.5px; --ba11:-0.8deg; --bx12:812.0px; --by12:83.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-1-2-1-2 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:106.5px; --ba1:0.8deg; --bx2:312.0px; --by2:107.7px; --ba2:1.7deg; --bx3:364.2px; --by3:109.6px; --ba3:2.5deg; --bx4:412.0px; --by4:112.0px; --ba4:3.2deg; --bx5:456.7px; --by5:114.7px; --ba5:3.7deg; --bx6:500.0px; --by6:117.5px; --ba6:3.8deg; --bx7:543.2px; --by7:120.3px; --ba7:3.7deg; --bx8:588.0px; --by8:123.0px; --ba8:3.2deg; --bx9:635.8px; --by9:125.4px; --ba9:2.5deg; --bx10:688.0px; --by10:127.3px; --ba10:1.7deg; --bx11:746.2px; --by11:128.5px; --ba11:0.8deg; --bx12:812.0px; --by12:129.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-1-3-1-1 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:105.1px; --ba1:-1.6deg; --bx2:312.0px; --by2:102.6px; --ba2:-3.3deg; --bx3:364.2px; --by3:98.8px; --ba3:-5.0deg; --bx4:412.0px; --by4:94.1px; --ba4:-6.3deg; --bx5:456.7px; --by5:88.7px; --ba5:-7.3deg; --bx6:500.0px; --by6:83.0px; --ba6:-7.6deg; --bx7:543.2px; --by7:77.3px; --ba7:-7.3deg; --bx8:588.0px; --by8:71.9px; --ba8:-6.3deg; --bx9:635.8px; --by9:67.2px; --ba9:-5.0deg; --bx10:688.0px; --by10:63.4px; --ba10:-3.3deg; --bx11:746.2px; --by11:60.9px; --ba11:-1.6deg; --bx12:812.0px; --by12:60.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-1-3-1-2 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:106.0px; --ba1:0.0deg; --bx2:312.0px; --by2:106.0px; --ba2:0.0deg; --bx3:364.2px; --by3:106.0px; --ba3:0.0deg; --bx4:412.0px; --by4:106.0px; --ba4:0.0deg; --bx5:456.7px; --by5:106.0px; --ba5:0.0deg; --bx6:500.0px; --by6:106.0px; --ba6:0.0deg; --bx7:543.2px; --by7:106.0px; --ba7:0.0deg; --bx8:588.0px; --by8:106.0px; --ba8:0.0deg; --bx9:635.8px; --by9:106.0px; --ba9:0.0deg; --bx10:688.0px; --by10:106.0px; --ba10:0.0deg; --bx11:746.2px; --by11:106.0px; --ba11:0.0deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-1-3-1-3 {
+  --bx0:188.0px; --by0:106.0px; --ba0:0.0deg; --bx1:253.7px; --by1:106.9px; --ba1:1.6deg; --bx2:312.0px; --by2:109.4px; --ba2:3.3deg; --bx3:364.2px; --by3:113.2px; --ba3:5.0deg; --bx4:412.0px; --by4:117.9px; --ba4:6.3deg; --bx5:456.7px; --by5:123.3px; --ba5:7.3deg; --bx6:500.0px; --by6:129.0px; --ba6:7.6deg; --bx7:543.2px; --by7:134.7px; --ba7:7.3deg; --bx8:588.0px; --by8:140.1px; --ba8:6.3deg; --bx9:635.8px; --by9:144.8px; --ba9:5.0deg; --bx10:688.0px; --by10:148.6px; --ba10:3.3deg; --bx11:746.2px; --by11:151.1px; --ba11:1.6deg; --bx12:812.0px; --by12:152.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-1-1-1 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:83.5px; --ba1:0.8deg; --bx2:312.0px; --by2:84.7px; --ba2:1.7deg; --bx3:364.2px; --by3:86.6px; --ba3:2.5deg; --bx4:412.0px; --by4:89.0px; --ba4:3.2deg; --bx5:456.7px; --by5:91.7px; --ba5:3.7deg; --bx6:500.0px; --by6:94.5px; --ba6:3.8deg; --bx7:543.2px; --by7:97.3px; --ba7:3.7deg; --bx8:588.0px; --by8:100.0px; --ba8:3.2deg; --bx9:635.8px; --by9:102.4px; --ba9:2.5deg; --bx10:688.0px; --by10:104.3px; --ba10:1.7deg; --bx11:746.2px; --by11:105.5px; --ba11:0.8deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-1-2-1 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:128.5px; --ba1:-0.8deg; --bx2:312.0px; --by2:127.3px; --ba2:-1.7deg; --bx3:364.2px; --by3:125.4px; --ba3:-2.5deg; --bx4:412.0px; --by4:123.0px; --ba4:-3.2deg; --bx5:456.7px; --by5:120.3px; --ba5:-3.7deg; --bx6:500.0px; --by6:117.5px; --ba6:-3.8deg; --bx7:543.2px; --by7:114.7px; --ba7:-3.7deg; --bx8:588.0px; --by8:112.0px; --ba8:-3.2deg; --bx9:635.8px; --by9:109.6px; --ba9:-2.5deg; --bx10:688.0px; --by10:107.7px; --ba10:-1.7deg; --bx11:746.2px; --by11:106.5px; --ba11:-0.8deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-2-1-1 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:83.0px; --ba1:0.0deg; --bx2:312.0px; --by2:83.0px; --ba2:0.0deg; --bx3:364.2px; --by3:83.0px; --ba3:0.0deg; --bx4:412.0px; --by4:83.0px; --ba4:0.0deg; --bx5:456.7px; --by5:83.0px; --ba5:0.0deg; --bx6:500.0px; --by6:83.0px; --ba6:0.0deg; --bx7:543.2px; --by7:83.0px; --ba7:0.0deg; --bx8:588.0px; --by8:83.0px; --ba8:0.0deg; --bx9:635.8px; --by9:83.0px; --ba9:0.0deg; --bx10:688.0px; --by10:83.0px; --ba10:0.0deg; --bx11:746.2px; --by11:83.0px; --ba11:0.0deg; --bx12:812.0px; --by12:83.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-2-1-2 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:83.9px; --ba1:1.6deg; --bx2:312.0px; --by2:86.4px; --ba2:3.3deg; --bx3:364.2px; --by3:90.2px; --ba3:5.0deg; --bx4:412.0px; --by4:94.9px; --ba4:6.3deg; --bx5:456.7px; --by5:100.3px; --ba5:7.3deg; --bx6:500.0px; --by6:106.0px; --ba6:7.6deg; --bx7:543.2px; --by7:111.7px; --ba7:7.3deg; --bx8:588.0px; --by8:117.1px; --ba8:6.3deg; --bx9:635.8px; --by9:121.8px; --ba9:5.0deg; --bx10:688.0px; --by10:125.6px; --ba10:3.3deg; --bx11:746.2px; --by11:128.1px; --ba11:1.6deg; --bx12:812.0px; --by12:129.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-2-2-1 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:128.1px; --ba1:-1.6deg; --bx2:312.0px; --by2:125.6px; --ba2:-3.3deg; --bx3:364.2px; --by3:121.8px; --ba3:-5.0deg; --bx4:412.0px; --by4:117.1px; --ba4:-6.3deg; --bx5:456.7px; --by5:111.7px; --ba5:-7.3deg; --bx6:500.0px; --by6:106.0px; --ba6:-7.6deg; --bx7:543.2px; --by7:100.3px; --ba7:-7.3deg; --bx8:588.0px; --by8:94.9px; --ba8:-6.3deg; --bx9:635.8px; --by9:90.2px; --ba9:-5.0deg; --bx10:688.0px; --by10:86.4px; --ba10:-3.3deg; --bx11:746.2px; --by11:83.9px; --ba11:-1.6deg; --bx12:812.0px; --by12:83.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-2-2-2 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:129.0px; --ba1:0.0deg; --bx2:312.0px; --by2:129.0px; --ba2:0.0deg; --bx3:364.2px; --by3:129.0px; --ba3:0.0deg; --bx4:412.0px; --by4:129.0px; --ba4:0.0deg; --bx5:456.7px; --by5:129.0px; --ba5:0.0deg; --bx6:500.0px; --by6:129.0px; --ba6:0.0deg; --bx7:543.2px; --by7:129.0px; --ba7:0.0deg; --bx8:588.0px; --by8:129.0px; --ba8:0.0deg; --bx9:635.8px; --by9:129.0px; --ba9:0.0deg; --bx10:688.0px; --by10:129.0px; --ba10:0.0deg; --bx11:746.2px; --by11:129.0px; --ba11:0.0deg; --bx12:812.0px; --by12:129.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-1-1 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:82.5px; --ba1:-0.8deg; --bx2:312.0px; --by2:81.3px; --ba2:-1.7deg; --bx3:364.2px; --by3:79.4px; --ba3:-2.5deg; --bx4:412.0px; --by4:77.0px; --ba4:-3.2deg; --bx5:456.7px; --by5:74.3px; --ba5:-3.7deg; --bx6:500.0px; --by6:71.5px; --ba6:-3.8deg; --bx7:543.2px; --by7:68.7px; --ba7:-3.7deg; --bx8:588.0px; --by8:66.0px; --ba8:-3.2deg; --bx9:635.8px; --by9:63.6px; --ba9:-2.5deg; --bx10:688.0px; --by10:61.7px; --ba10:-1.7deg; --bx11:746.2px; --by11:60.5px; --ba11:-0.8deg; --bx12:812.0px; --by12:60.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-1-2 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:83.5px; --ba1:0.8deg; --bx2:312.0px; --by2:84.7px; --ba2:1.7deg; --bx3:364.2px; --by3:86.6px; --ba3:2.5deg; --bx4:412.0px; --by4:89.0px; --ba4:3.2deg; --bx5:456.7px; --by5:91.7px; --ba5:3.7deg; --bx6:500.0px; --by6:94.5px; --ba6:3.8deg; --bx7:543.2px; --by7:97.3px; --ba7:3.7deg; --bx8:588.0px; --by8:100.0px; --ba8:3.2deg; --bx9:635.8px; --by9:102.4px; --ba9:2.5deg; --bx10:688.0px; --by10:104.3px; --ba10:1.7deg; --bx11:746.2px; --by11:105.5px; --ba11:0.8deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-1-3 {
+  --bx0:188.0px; --by0:83.0px; --ba0:0.0deg; --bx1:253.7px; --by1:84.4px; --ba1:2.4deg; --bx2:312.0px; --by2:88.1px; --ba2:5.0deg; --bx3:364.2px; --by3:93.8px; --ba3:7.4deg; --bx4:412.0px; --by4:100.9px; --ba4:9.5deg; --bx5:456.7px; --by5:109.0px; --ba5:10.9deg; --bx6:500.0px; --by6:117.5px; --ba6:11.3deg; --bx7:543.2px; --by7:126.0px; --ba7:10.9deg; --bx8:588.0px; --by8:134.1px; --ba8:9.5deg; --bx9:635.8px; --by9:141.2px; --ba9:7.4deg; --bx10:688.0px; --by10:146.9px; --ba10:5.0deg; --bx11:746.2px; --by11:150.6px; --ba11:2.4deg; --bx12:812.0px; --by12:152.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-2-1 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:127.6px; --ba1:-2.4deg; --bx2:312.0px; --by2:123.9px; --ba2:-5.0deg; --bx3:364.2px; --by3:118.2px; --ba3:-7.4deg; --bx4:412.0px; --by4:111.1px; --ba4:-9.5deg; --bx5:456.7px; --by5:103.0px; --ba5:-10.9deg; --bx6:500.0px; --by6:94.5px; --ba6:-11.3deg; --bx7:543.2px; --by7:86.0px; --ba7:-10.9deg; --bx8:588.0px; --by8:77.9px; --ba8:-9.5deg; --bx9:635.8px; --by9:70.8px; --ba9:-7.4deg; --bx10:688.0px; --by10:65.1px; --ba10:-5.0deg; --bx11:746.2px; --by11:61.4px; --ba11:-2.4deg; --bx12:812.0px; --by12:60.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-2-2 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:128.5px; --ba1:-0.8deg; --bx2:312.0px; --by2:127.3px; --ba2:-1.7deg; --bx3:364.2px; --by3:125.4px; --ba3:-2.5deg; --bx4:412.0px; --by4:123.0px; --ba4:-3.2deg; --bx5:456.7px; --by5:120.3px; --ba5:-3.7deg; --bx6:500.0px; --by6:117.5px; --ba6:-3.8deg; --bx7:543.2px; --by7:114.7px; --ba7:-3.7deg; --bx8:588.0px; --by8:112.0px; --ba8:-3.2deg; --bx9:635.8px; --by9:109.6px; --ba9:-2.5deg; --bx10:688.0px; --by10:107.7px; --ba10:-1.7deg; --bx11:746.2px; --by11:106.5px; --ba11:-0.8deg; --bx12:812.0px; --by12:106.0px; --ba12:0.0deg;
+}
+.mp-route .mp-bird.mp-fly-2-3-2-3 {
+  --bx0:188.0px; --by0:129.0px; --ba0:0.0deg; --bx1:253.7px; --by1:129.5px; --ba1:0.8deg; --bx2:312.0px; --by2:130.7px; --ba2:1.7deg; --bx3:364.2px; --by3:132.6px; --ba3:2.5deg; --bx4:412.0px; --by4:135.0px; --ba4:3.2deg; --bx5:456.7px; --by5:137.7px; --ba5:3.7deg; --bx6:500.0px; --by6:140.5px; --ba6:3.8deg; --bx7:543.2px; --by7:143.3px; --ba7:3.7deg; --bx8:588.0px; --by8:146.0px; --ba8:3.2deg; --bx9:635.8px; --by9:148.4px; --ba9:2.5deg; --bx10:688.0px; --by10:150.3px; --ba10:1.7deg; --bx11:746.2px; --by11:151.5px; --ba11:0.8deg; --bx12:812.0px; --by12:152.0px; --ba12:0.0deg;
+}
+
+/* Connected agents share one frame; each disclosure stays a native card. */
+.sf-col[data-role="magpie.agents"] {
+  min-width: 0;
+  border: 1px solid var(--l2);
+  border-radius: var(--r-card);
+  background: var(--sf-card-bg);
+}
+.sf-col[data-role="magpie.agents"] > .sf-card[data-role="magpie.agent"] {
+  min-width: 0;
+  margin: 0;
+  border-radius: 0;
+}
+.sf-col[data-role="magpie.agents"] > .sf-card + .sf-card {
+  border-top: 1px solid var(--l2);
+}
+.sf-card.bare[data-role="magpie.agent"] > .sf-card-head {
+  min-width: 0;
+  min-height: calc(2 * var(--sf-lh));
+  padding: var(--sf-inner-gap) calc(1.5 * var(--sf-inner-gap));
+  gap: var(--sf-inner-gap);
+  flex-wrap: wrap;
+}
+.sf-card[data-role="magpie.agent"] > .sf-card-head > .sf-head {
+  flex: 1 1 11em;
+  min-width: 0;
+}
+.sf-card[data-role="magpie.agent"] > .sf-card-head > .sf-card-end {
+  flex: 0 1 25em;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+.sf-card[data-role="magpie.agent"] > .sf-card-head > .sf-chev {
+  display: none;
+}
+.sf-col[data-role="magpie.agent.identity"] {
+  min-width: 0;
+}
+.sf-text[data-role="magpie.agent.name"],
+.sf-text[data-role="magpie.agent.status"] {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sf-text[data-role="magpie.agent.status"] {
+  font-size: 0.9em;
+}
+.sf-row[data-role="magpie.agent.controls"] {
+  width: 100%;
+  min-width: 0;
+}
+.sf-button[data-role="magpie.agent.details"],
+.sf-switch[data-role="magpie.agent.connect"] {
+  flex: 0 0 auto;
+}
+.sf-button[data-role="magpie.agent.model"] {
+  flex: 1 1 12em;
+  min-width: 0;
+  max-width: 18em;
+  justify-content: flex-start;
+}
+.sf-button[data-role="magpie.agent.model"] > .sf-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sf-card.bare[data-role="magpie.agent"] > .sf-card-body {
+  padding: 0 calc(1.5 * var(--sf-inner-gap)) calc(1.5 * var(--sf-inner-gap));
+}
+.sf-col[data-role="magpie.agent.body"] {
+  min-width: 0;
+}
+.sf-text[data-role="magpie.agent.path"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.sf-col[data-role="magpie.agents"] > .sf-empty {
+  padding: calc(1.5 * var(--sf-inner-gap));
+}
